@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FORScan Log Viewer</title>
+<style>
+:root{--bg:#0f1720;--panel:#131d29;--grid:#243447;--text:#d7e0ea;--mute:#8396ab;--accent:#4aa3ff}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:13px/1.35 system-ui,"Segoe UI",sans-serif}
+body{display:flex;flex-direction:column;overflow:hidden}
+header{background:#0a1118;border-bottom:1px solid var(--grid);padding:8px 12px;display:flex;flex-direction:column;gap:6px;flex:none}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+h1{font-size:15px;margin:0 8px 0 0;font-weight:600}
+button,select,input[type=text]{background:#1b2a3a;color:var(--text);border:1px solid #2f4560;border-radius:6px;padding:4px 10px;font:inherit}
+button{cursor:pointer}button:hover{border-color:var(--accent)}
+button.on{background:#1f4f82;border-color:var(--accent)}
+button.primary{background:#1f6feb;border-color:#58a6ff;font-weight:600}
+label.chk{display:flex;gap:4px;align-items:center;color:var(--mute);cursor:pointer}
+input[type=range]{width:100px}
+input[type=text]{width:150px}
+#chips{display:flex;flex-wrap:wrap;gap:4px;max-height:76px;overflow:auto}
+.chip{border:1px solid;border-radius:12px;padding:1px 9px;cursor:pointer;opacity:.4;user-select:none;font-size:12px}
+.chip.on{opacity:1;background:rgba(255,255,255,.06)}
+.help{color:var(--mute);font-size:12px}
+#readout{margin-left:auto;font-variant-numeric:tabular-nums}
+#scroll{flex:1;overflow-y:auto;overflow-x:hidden;position:relative;min-height:0}
+.row{display:flex;border-bottom:1px solid var(--grid);background:var(--panel);margin-bottom:2px}
+.lab{width:200px;flex:none;padding:6px 8px;border-right:1px solid var(--grid);overflow:hidden}
+.lab .nm{font-weight:600;font-size:12px;white-space:nowrap}
+.lab .val{font-size:20px;font-variant-numeric:tabular-nums;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lab .dl{font-size:11px;color:var(--mute);font-variant-numeric:tabular-nums}
+.lab .lg{display:flex;justify-content:space-between;gap:6px;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.lab .lg i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+.cw{flex:1;position:relative;min-width:0}
+.cw canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.cw canvas.top{cursor:crosshair}
+#ov{height:78px;border-top:1px solid var(--grid);background:#0a1118;display:flex;flex:none}
+#ov .lab{display:flex;flex-direction:column;justify-content:center;gap:4px;color:var(--mute)}
+#ov canvas{cursor:ew-resize}
+#drop{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg);z-index:5}
+#drop .box{border:2px dashed #3a5675;border-radius:16px;padding:48px 64px;text-align:center;max-width:640px}
+#drop .box.over{border-color:var(--accent);background:#10253a}
+#drop h2{margin:0 0 8px;font-size:22px}
+#drop p{color:var(--mute);margin:6px 0}
+#status{color:#ffd166}
+#err{color:#ff8a8a;white-space:pre-wrap}
+#main{position:relative;flex:1;display:flex;flex-direction:column;min-height:0}
+</style></head>
+<body>
+<header>
+  <div class="bar">
+    <h1>FORScan Log Viewer</h1>
+    <button class="primary" id="bOpen">Open log file…</button>
+    <input type="file" id="file" accept=".csv,.txt,.log,.tsv,text/*" hidden>
+    <span id="meta" class="help"></span>
+    <span id="readout"></span>
+  </div>
+  <div class="bar" id="tools">
+    <button id="bStack" class="on">Stacked</button>
+    <button id="bOver">Overlay (compare)</button>
+    <select id="ovscale" title="Overlay scaling"><option value="own">Overlay: each channel own scale</option><option value="shared">Overlay: one shared scale</option></select>
+    <span style="width:4px"></span>
+    <button id="zin">Zoom +</button><button id="zout">Zoom −</button><button id="zreset">Reset</button>
+    <label class="chk">Row height <input id="rh" type="range" min="70" max="360" value="150"></label>
+    <label class="chk"><input id="fy" type="checkbox"> Fixed Y (whole log)</label>
+    <button id="bMark">Clear marker</button>
+    <span class="help">Ctrl+wheel / pinch = zoom · Shift+wheel or drag = pan · click = marker (Δ) · double-click = reset</span>
+  </div>
+  <div class="bar" id="chbar"><b style="color:var(--mute)">Channels:</b>
+    <button id="cAll">All</button><button id="cNone">None</button><button id="cMatch">Only matching →</button>
+    <input type="text" id="filter" placeholder="filter, e.g. SSPC or AMP">
+    <div id="chips"></div>
+  </div>
+</header>
+<div id="main">
+  <div id="drop"><div class="box" id="dbox">
+    <h2>Drop a FORScan log here</h2>
+    <p>or click to choose a file (.csv / .txt / .log)</p>
+    <p>It works out the delimiter, time units, gaps and text channels by itself.<br>The file is read in your browser only — nothing is uploaded anywhere.</p>
+    <p id="status"></p><p id="err"></p>
+  </div></div>
+  <div id="scroll"></div>
+  <div id="ov"><div class="lab"><span>Overview – drag to select a window</span><select id="ovsel"></select></div><div class="cw" id="ovw"><canvas id="ovc"></canvas></div></div>
+</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const PAL = ["#4aa3ff","#ff6b6b","#ffd166","#06d6a0","#c77dff","#ff9f1c","#2ec4b6","#f15bb5","#9bf6ff","#b8f35c",
+             "#ff8fab","#8ecae6","#e9c46a","#90be6d","#f78c6b","#a78bfa","#5eead4","#fca5a5","#fde68a","#93c5fd"];
+let D = null;                 // loaded data: {N,T,names,cols,cats,stat,constant}
+let view = {a:0,b:1}, mode = "stacked", rowH = 150, fixedY = false, cursor = null, marker = null, shared = false, ovCh = 0;
+const sel = new Set();
+let rows = [];
+const scrollEl = $("scroll");
+
+// ===================== loading & parsing =====================
+const tick = () => new Promise(r => setTimeout(r, 30));
+function status(msg, err) { $("status").textContent = msg || ""; $("err").textContent = err || ""; }
+
+async function loadFile(file) {
+  try {
+    $("drop").style.display = "flex";
+    status(`Reading ${file.name} (${(file.size/1048576).toFixed(1)} MB)…`); await tick();
+    const buf = await file.arrayBuffer();
+    let text; try { text = new TextDecoder("utf-8", {fatal:true}).decode(buf); } catch (e) { text = new TextDecoder("windows-1252").decode(buf); }
+    status("Parsing…"); await tick();
+    const d = parse(text);
+    D = d; D.fileName = file.name; D.fileSize = file.size;
+    initData(); $("drop").style.display = "none"; status("");
+  } catch (e) {
+    console.error(e); status("", "Could not read that file: " + e.message);
+    if (D) $("drop").style.display = "none";
+  }
+}
+
+function parseClock(s) { const p = s.split(":").map(Number); let t = 0; for (const x of p) t = t * 60 + x; return t; }
+
+function parse(text) {
+  if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+  const lines = text.split(/\r?\n/);
+  while (lines.length && !lines[lines.length-1].trim()) lines.pop();
+  if (lines.length < 3) throw new Error("the file has too few lines.");
+  const head = lines[0];
+  let delim = ";", best = 0;
+  for (const d of [";", ",", "\t", "|"]) { const c = head.split(d).length; if (c > best) { best = c; delim = d; } }
+  if (best < 2) throw new Error("couldn't find columns (no ; , tab or | separators in the first line).");
+  let hdr = head.split(delim).map(s => s.trim().replace(/^"|"$/g, ""));
+  let start = 1;
+  if (hdr.every(h => h !== "" && !isNaN(+h))) { hdr = hdr.map((_, i) => i ? "Ch" + i : "time"); start = 0; }
+  const K = hdr.length, n = lines.length - start;
+  let tc = hdr.findIndex(h => /^(time|timestamp|t$|sec|elapsed)/i.test(h)); if (tc < 0) tc = 0;
+  const cols = hdr.map(() => new Float64Array(n).fill(NaN));
+  const cmap = hdr.map(() => null);
+  const decComma = delim !== ",";
+  let m = 0;
+  for (let li = start; li < lines.length; li++) {
+    const line = lines[li]; if (!line) continue;
+    const p = line.split(delim);
+    for (let j = 0; j < K; j++) {
+      let s = p[j]; if (s === undefined) continue; s = s.trim();
+      if (s === "" || s === "-" || s === "--" || /^(nan|null|na|n\/a)$/i.test(s)) continue;
+      let v = +s;
+      if (v !== v) {
+        if (j === tc && s.indexOf(":") > 0) v = parseClock(s);
+        else if (decComma && /^-?\d+,\d+$/.test(s)) v = +s.replace(",", ".");
+        else { let mp = cmap[j]; if (!mp) mp = cmap[j] = new Map(); v = mp.get(s); if (v === undefined) { v = mp.size; mp.set(s, v); } }
+      }
+      cols[j][m] = v;
+    }
+    m++;
+  }
+  if (m < 3) throw new Error("no data rows found.");
+  // ---- time column
+  const tr = cols[tc].subarray(0, m); let last = NaN, tmin = Infinity, tmax = -Infinity;
+  for (let i = 0; i < m; i++) { if (tr[i] !== tr[i]) tr[i] = last; else last = tr[i]; }
+  for (let i = 0; i < m; i++) { const v = tr[i]; if (v === v) { if (v < tmin) tmin = v; if (v > tmax) tmax = v; } }
+  if (!isFinite(tmin)) throw new Error("couldn't read the time column.");
+  let div = 1; const th = hdr[tc];
+  if (/ms\b|\(ms\)|_ms|millis/i.test(th)) div = 1000; else if (/\(s\)|sec/i.test(th)) div = 1; else if (tmax - tmin > 50000) div = 1000;
+  const T = new Float64Array(m); let prev = 0;
+  for (let i = 0; i < m; i++) { let v = (tr[i] === tr[i] ? tr[i] : tmin) - tmin; v /= div; if (v < prev) v = prev; T[i] = v; prev = v; }
+  // ---- channels
+  const names = [], outCols = [], cats = [], stat = [], constant = [];
+  let emptied = 0;
+  for (let j = 0; j < K; j++) {
+    if (j === tc) continue;
+    const c = cols[j].subarray(0, m);
+    let lastv = NaN, mn = Infinity, mx = -Infinity;
+    for (let i = 0; i < m; i++) { const v = c[i]; if (v === v) lastv = v; else c[i] = lastv; }   // hold last value over "-" gaps
+    let labels = null;
+    if (cmap[j]) {
+      labels = [...cmap[j].keys()];
+      const z = labels.indexOf("No Fault");
+      if (z > 0) { [labels[0], labels[z]] = [labels[z], labels[0]]; for (let i = 0; i < m; i++) { const v = c[i]; if (v === 0) c[i] = z; else if (v === z) c[i] = 0; } }
+    }
+    for (let i = 0; i < m; i++) { const v = c[i]; if (v === v) { if (v < mn) mn = v; if (v > mx) mx = v; } }
+    if (!isFinite(mn)) { emptied++; continue; }
+    names.push(hdr[j]); outCols.push(c); cats.push(labels); stat.push([mn, mx]); constant.push(mn === mx);
+  }
+  if (!names.length) throw new Error("no usable data channels.");
+  return { N: m, T, names, cols: outCols, cats, stat, constant, emptied, delim: delim === "\t" ? "tab" : delim, timeName: th, div };
+}
+
+function initData() {
+  const K = D.names.length;
+  sel.clear(); for (let i = 0; i < K; i++) if (!D.constant[i]) sel.add(i);
+  view = { a: D.T[0], b: D.T[D.N-1] }; cursor = marker = null;
+  ovCh = Math.max(0, D.names.findIndex(n => /^VSS|^SPEED|^RPM/i.test(n)));
+  const o = $("ovsel"); o.innerHTML = D.names.map((n, i) => `<option value="${i}">${n}</option>`).join(""); o.value = ovCh;
+  const hid = D.constant.filter(Boolean).length;
+  $("meta").textContent = `${D.fileName} · ${D.N.toLocaleString()} samples · ${fmtT(D.T[D.N-1], true)} · ${K} channels` +
+    (hid ? ` · ${hid} constant channel${hid > 1 ? "s" : ""} hidden (click their chips to show)` : "") +
+    (D.emptied ? ` · ${D.emptied} empty channel${D.emptied > 1 ? "s" : ""} dropped` : "");
+  buildChips(); build();
+}
+
+// ===================== helpers =====================
+const total = () => D.T[D.N-1] - D.T[0];
+function lb(t) { const T = D.T; let lo = 0, hi = D.N - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (T[m] < t) lo = m + 1; else hi = m; } return lo; }
+function nearest(t) { const i = lb(t), T = D.T; return i > 0 && Math.abs(T[i-1] - t) < Math.abs(T[i] - t) ? i - 1 : i; }
+function fmt(v) { if (v !== v) return "–"; const a = Math.abs(v); return a >= 10000 ? v.toFixed(0) : a >= 100 ? v.toFixed(1) : a >= 1 ? v.toFixed(2) : v.toFixed(3); }
+function fmtVal(i, k) { const v = D.cols[i][k]; if (v !== v) return "–"; return D.cats[i] ? (D.cats[i][v] ?? "?") : fmt(v); }
+function fmtT(t, long) {
+  const tot = total();
+  if (tot >= 120 || long) { const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60; const ss = s.toFixed(tot >= 120 ? 0 : 1).padStart(tot >= 120 ? 2 : 4, "0");
+    return h ? `${h}:${String(m).padStart(2,"0")}:${ss}` : `${m}:${ss}`; }
+  return t.toFixed(2) + " s";
+}
+function niceStep(span, target) { const raw = span / Math.max(1, target), p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p; return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p; }
+const TSTEPS = [.001,.002,.005,.01,.02,.05,.1,.2,.5,1,2,5,10,15,30,60,120,300,600,900,1800,3600,7200];
+function timeStep(span, target) { for (const s of TSTEPS) if (span / s <= target) return s; return 7200; }
+const xOf = (t, w) => (t - view.a) / (view.b - view.a) * w;
+
+// ===================== chips / controls =====================
+function buildChips() {
+  const box = $("chips"); box.innerHTML = "";
+  D.names.forEach((n, i) => {
+    const s = document.createElement("span"); s.className = "chip" + (sel.has(i) ? " on" : ""); s.dataset.i = i;
+    s.textContent = n; s.style.borderColor = s.style.color = PAL[i % PAL.length];
+    s.onclick = () => { sel.has(i) ? sel.delete(i) : sel.add(i); buildChips(); build(); };
+    box.appendChild(s);
+  });
+  applyFilterVis();
+}
+function applyFilterVis() { const q = $("filter").value.trim().toLowerCase(); document.querySelectorAll(".chip").forEach(c => c.style.display = !q || c.textContent.toLowerCase().includes(q) ? "" : "none"); }
+$("filter").oninput = applyFilterVis;
+$("cAll").onclick = () => { if (!D) return; sel.clear(); D.names.forEach((_, i) => { if (!D.constant[i]) sel.add(i); }); buildChips(); build(); };
+$("cNone").onclick = () => { if (!D) return; sel.clear(); buildChips(); build(); };
+$("cMatch").onclick = () => { if (!D) return; const q = $("filter").value.trim().toLowerCase(); sel.clear(); D.names.forEach((n, i) => { if (!q || n.toLowerCase().includes(q)) sel.add(i); }); buildChips(); build(); };
+
+// ===================== row building =====================
+function build() {
+  if (!D) return;
+  scrollEl.innerHTML = ""; rows = [];
+  const list = [...sel].sort((a, b) => a - b);
+  const mk = (kind, idx, h) => {
+    const row = document.createElement("div"); row.className = "row";
+    const lab = document.createElement("div"); lab.className = "lab";
+    const cw = document.createElement("div"); cw.className = "cw"; cw.style.height = h + "px";
+    const base = document.createElement("canvas"), top = document.createElement("canvas"); top.className = "top"; cw.append(base, top);
+    row.append(lab, cw); scrollEl.appendChild(row);
+    const r = { kind, idx, base, top, cw, lab, valEls: [], dlEls: [], stEls: [] };
+    if (kind === "one") {
+      const i = idx[0];
+      lab.innerHTML = `<div class="nm" style="color:${PAL[i % PAL.length]}">${D.names[i]}</div><div class="val">–</div><div class="dl d1"></div><div class="dl d2"></div>`;
+      r.valEls = [lab.querySelector(".val")]; r.dlEls = [lab.querySelector(".d1")]; r.stEls = [lab.querySelector(".d2")];
+    } else {
+      lab.innerHTML = idx.map(i => `<div class="lg"><span><i style="background:${PAL[i % PAL.length]}"></i>${D.names[i]}</span><b>–</b></div>`).join("");
+      r.valEls = [...lab.querySelectorAll("b")];
+    }
+    rows.push(r); attach(top, cw);
+  };
+  if (mode === "stacked") list.forEach(i => mk("one", [i], rowH));
+  else if (list.length) mk("multi", list, Math.max(460, rowH * 3.5));
+  else scrollEl.innerHTML = `<div class="help" style="padding:24px">No channels selected — click some chips above.</div>`;
+  sched(true);
+}
+
+// ===================== drawing =====================
+function setup(c) {
+  const r = c.parentElement.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const w = Math.max(10, r.width), h = Math.max(10, r.height);
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  const x = c.getContext("2d"); x.setTransform(dpr, 0, 0, dpr, 0, 0); return [x, w, h];
+}
+function inView(r) { const sr = scrollEl.getBoundingClientRect(), rr = r.cw.getBoundingClientRect(); return rr.bottom > sr.top - 60 && rr.top < sr.bottom + 60; }
+
+function visRange() { return [Math.max(0, lb(view.a) - 1), Math.min(D.N - 1, lb(view.b) + 1)]; }
+function yRange(i, norm) {
+  if (D.cats[i]) return { lo: -.5, hi: D.cats[i].length - .5, mn: D.stat[i][0], mx: D.stat[i][1] };
+  let mn = Infinity, mx = -Infinity;
+  if (fixedY) [mn, mx] = D.stat[i];
+  else { const [i0, i1] = visRange(), c = D.cols[i]; for (let k = i0; k <= i1; k++) { const v = c[k]; if (v === v) { if (v < mn) mn = v; if (v > mx) mx = v; } } }
+  if (!isFinite(mn)) { mn = 0; mx = 1; }
+  const rmn = mn, rmx = mx;
+  if (mx - mn < 1e-9) { mn -= .5; mx += .5; }
+  const pad = norm ? .03 : .08; return { lo: mn - (mx - mn) * pad, hi: mx + (mx - mn) * pad, mn: rmn, mx: rmx };
+}
+
+function drawSeries(x, i, w, h, y0, y1, color, lw) {
+  const c = D.cols[i], T = D.T, [i0, i1] = visRange(), step = !!D.cats[i];
+  const yOf = v => h - 4 - (v - y0) / (y1 - y0) * (h - 8);
+  x.strokeStyle = color; x.lineWidth = lw; x.lineJoin = "round"; x.beginPath();
+  if (i1 - i0 > w * 2) {
+    const W = Math.ceil(w), mn = new Float64Array(W + 1).fill(NaN), mx = new Float64Array(W + 1).fill(NaN), sx = W / (view.b - view.a);
+    for (let k = i0; k <= i1; k++) { const v = c[k]; if (v !== v) continue; const p = Math.floor((T[k] - view.a) * sx); if (p < 0 || p > W) continue;
+      if (mn[p] !== mn[p] || v < mn[p]) mn[p] = v; if (mx[p] !== mx[p] || v > mx[p]) mx[p] = v; }
+    let started = false;
+    for (let p = 0; p <= W; p++) { if (mn[p] !== mn[p]) continue; const ya = yOf(mn[p]), yb = yOf(mx[p]);
+      if (!started) { x.moveTo(p + .5, ya); started = true; } else x.lineTo(p + .5, ya); if (yb !== ya) x.lineTo(p + .5, yb); }
+  } else {
+    let started = false, py = 0;
+    for (let k = i0; k <= i1; k++) { const v = c[k]; if (v !== v) { started = false; continue; }
+      const px = xOf(T[k], w), ny = yOf(v);
+      if (!started) { x.moveTo(px, ny); started = true; } else { if (step) x.lineTo(px, py); x.lineTo(px, ny); } py = ny; }
+  }
+  x.stroke();
+}
+
+function drawGrid(x, w, h) {
+  const step = timeStep(view.b - view.a, w / 110);
+  x.strokeStyle = "#1c2b3b"; x.lineWidth = 1; x.fillStyle = "#6c8197"; x.font = "11px system-ui"; x.textBaseline = "bottom";
+  for (let t = Math.ceil(view.a / step) * step; t <= view.b; t += step) {
+    const px = Math.round(xOf(t, w)) + .5; x.beginPath(); x.moveTo(px, 0); x.lineTo(px, h); x.stroke();
+    let lab; if (step >= 60) { const m = Math.floor(t / 60), hh = Math.floor(m / 60); lab = hh ? `${hh}:${String(m % 60).padStart(2,"0")}:00` : `${m}:00`; if (t % 60) lab = fmtT(t); }
+    else lab = (total() >= 120 ? fmtT(t) : +t.toFixed(3) + " s");
+    x.fillText(step < 1 && total() >= 120 ? fmtT(t) + "." + String(Math.round(t % 1 * 1000)).padStart(3, "0").slice(0, step < .01 ? 3 : step < .1 ? 2 : 1) : lab, px + 3, h - 2);
+  }
+}
+function drawYTicks(x, w, h, y0, y1, labelsFor) {
+  x.fillStyle = "#6c8197"; x.font = "11px system-ui"; x.textBaseline = "middle"; x.strokeStyle = "#1c2b3b";
+  const pyOf = v => h - 4 - (v - y0) / (y1 - y0) * (h - 8);
+  if (labelsFor) { labelsFor.forEach((lbl, v) => { const py = pyOf(v); if (py < 6 || py > h - 6) return; x.beginPath(); x.moveTo(0, Math.round(py) + .5); x.lineTo(w, Math.round(py) + .5); x.stroke(); x.fillText(lbl, 4, py - 7); }); return; }
+  const ys = niceStep(y1 - y0, h / 38);
+  for (let v = Math.ceil(y0 / ys) * ys; v <= y1; v += ys) { const py = pyOf(v); x.beginPath(); x.moveTo(0, Math.round(py) + .5); x.lineTo(w, Math.round(py) + .5); x.stroke(); x.fillText(+v.toFixed(4), 4, py - 7); }
+}
+
+function drawBase(r) {
+  const [x, w, h] = setup(r.base); x.clearRect(0, 0, w, h); drawGrid(x, w, h);
+  if (r.kind === "one") {
+    const i = r.idx[0], yr = yRange(i, false);
+    drawYTicks(x, w, h, yr.lo, yr.hi, D.cats[i]);
+    drawSeries(x, i, w, h, yr.lo, yr.hi, PAL[i % PAL.length], 1.6);
+    r.stEls[0].textContent = D.cats[i] ? "" : `view: ${fmt(yr.mn)} – ${fmt(yr.mx)}`;
+  } else if (shared) {
+    let mn = Infinity, mx = -Infinity; r.idx.forEach(i => { if (D.cats[i]) return; const yr = yRange(i, false); mn = Math.min(mn, yr.mn); mx = Math.max(mx, yr.mx); });
+    if (!isFinite(mn)) { mn = 0; mx = 1; } if (mx - mn < 1e-9) { mn -= .5; mx += .5; }
+    const lo = mn - (mx - mn) * .05, hi = mx + (mx - mn) * .05; drawYTicks(x, w, h, lo, hi);
+    r.idx.forEach(i => drawSeries(x, i, w, h, lo, hi, PAL[i % PAL.length], 1.4));
+    x.fillStyle = "#6c8197"; x.textBaseline = "top"; x.fillText("one shared scale — only compare channels with the same units", w - 360, 6);
+  } else {
+    r.idx.forEach(i => { const yr = yRange(i, true); drawSeries(x, i, w, h, yr.lo, yr.hi, PAL[i % PAL.length], 1.4); });
+    x.fillStyle = "#6c8197"; x.font = "11px system-ui"; x.textBaseline = "top"; x.fillText("each channel scaled to its own min–max in view (compare shape & timing)", w - 420, 6);
+  }
+}
+function drawCursor(r) {
+  const [x, w, h] = setup(r.top); x.clearRect(0, 0, w, h);
+  if (marker !== null && marker >= view.a && marker <= view.b) { const px = xOf(marker, w); x.strokeStyle = "#ffd166"; x.lineWidth = 1; x.setLineDash([5, 4]); x.beginPath(); x.moveTo(px, 0); x.lineTo(px, h); x.stroke(); x.setLineDash([]); }
+  if (cursor !== null && cursor >= view.a && cursor <= view.b) { const px = xOf(cursor, w); x.strokeStyle = "#ffffffcc"; x.lineWidth = 1; x.beginPath(); x.moveTo(px + .5, 0); x.lineTo(px + .5, h); x.stroke(); }
+}
+function updateReadouts() {
+  const k = cursor !== null ? nearest(cursor) : null, km = marker !== null ? nearest(marker) : null;
+  rows.forEach(r => r.idx.forEach((i, j) => {
+    r.valEls[j].textContent = k === null ? "–" : fmtVal(i, k);
+    if (r.dlEls[j]) { const c = D.cols[i]; r.dlEls[j].textContent = (k !== null && km !== null && !D.cats[i] && c[k] === c[k] && c[km] === c[km]) ? "Δ vs marker: " + (c[k] - c[km] >= 0 ? "+" : "") + fmt(c[k] - c[km]) : ""; }
+  }));
+  $("readout").textContent = (cursor !== null ? `t = ${fmtT(cursor)}` : "") + (marker !== null ? `   marker ${fmtT(marker)}` + (cursor !== null ? `   Δt ${(cursor - marker).toFixed(2)} s` : "") : "") + `   window ${fmtT(view.a)} – ${fmtT(view.b)}`;
+}
+function drawAll() { if (!D) return; rows.forEach(r => { if (inView(r)) { drawBase(r); drawCursor(r); } }); updateReadouts(); drawOverview(); }
+function drawTop() { if (!D) return; rows.forEach(r => { if (inView(r)) drawCursor(r); }); updateReadouts(); drawOverview(); }
+
+let rafA = 0, rafB = 0;
+function sched(full) { if (full === false) { if (!rafB && !rafA) rafB = requestAnimationFrame(() => { rafB = 0; drawTop(); }); return; }
+  if (!rafA) rafA = requestAnimationFrame(() => { rafA = 0; rafB = 0; clampView(); drawAll(); }); }
+scrollEl.addEventListener("scroll", () => sched(true));
+window.addEventListener("resize", () => sched(true));
+
+// ===================== overview =====================
+const ovc = $("ovc");
+function drawOverview() {
+  if (!D) return; const [x, w, h] = setup(ovc); x.clearRect(0, 0, w, h);
+  const [y0, y1] = D.stat[ovCh], span = (y1 - y0) || 1, c = D.cols[ovCh], T = D.T, T0 = T[0], TS = T[D.N-1] - T0 || 1;
+  x.strokeStyle = "#4b6580"; x.lineWidth = 1; x.beginPath();
+  const W = Math.ceil(w), mn = new Float64Array(W + 1).fill(NaN), mx = new Float64Array(W + 1).fill(NaN);
+  const stp = Math.max(1, Math.floor(D.N / (w * 6)));
+  for (let k = 0; k < D.N; k += stp) { const v = c[k]; if (v !== v) continue; const p = Math.floor((T[k] - T0) / TS * W); if (mn[p] !== mn[p] || v < mn[p]) mn[p] = v; if (mx[p] !== mx[p] || v > mx[p]) mx[p] = v; }
+  let st = false; for (let p = 0; p <= W; p++) { if (mn[p] !== mn[p]) continue; const ya = h - 6 - (mn[p] - y0) / span * (h - 12), yb = h - 6 - (mx[p] - y0) / span * (h - 12);
+    st ? x.lineTo(p + .5, ya) : x.moveTo(p + .5, ya); st = true; if (ya !== yb) x.lineTo(p + .5, yb); }
+  x.stroke();
+  const a = (view.a - T0) / TS * w, b = (view.b - T0) / TS * w;
+  x.fillStyle = "rgba(74,163,255,.16)"; x.fillRect(a, 0, b - a, h); x.strokeStyle = "#4aa3ff"; x.lineWidth = 2; x.strokeRect(a, 1, Math.max(2, b - a), h - 2);
+  if (cursor !== null) { const px = (cursor - T0) / TS * w; x.strokeStyle = "#fff8"; x.lineWidth = 1; x.beginPath(); x.moveTo(px, 0); x.lineTo(px, h); x.stroke(); }
+}
+$("ovsel").onchange = e => { ovCh = +e.target.value; drawOverview(); };
+let ovDrag = null;
+ovc.addEventListener("mousedown", e => {
+  if (!D) return; const r = ovc.getBoundingClientRect(), T0 = D.T[0], TS = total(), t = T0 + (e.clientX - r.left) / r.width * TS;
+  const ea = Math.abs(t - view.a) / TS * r.width, eb = Math.abs(t - view.b) / TS * r.width;
+  ovDrag = ea < 8 ? { m: "a" } : eb < 8 ? { m: "b" } : (t > view.a && t < view.b) ? { m: "move", off: t - view.a, span: view.b - view.a } : { m: "new", t0: t };
+  e.preventDefault();
+});
+window.addEventListener("mousemove", e => {
+  if (!ovDrag || !D) return; const r = ovc.getBoundingClientRect(), T0 = D.T[0], T1 = D.T[D.N-1], TS = total();
+  const t = Math.min(T1, Math.max(T0, T0 + (e.clientX - r.left) / r.width * TS)), minSpan = .25;
+  if (ovDrag.m === "a") view.a = Math.min(t, view.b - minSpan);
+  else if (ovDrag.m === "b") view.b = Math.max(t, view.a + minSpan);
+  else if (ovDrag.m === "move") { let a = t - ovDrag.off; a = Math.max(T0, Math.min(T1 - ovDrag.span, a)); view = { a, b: a + ovDrag.span }; }
+  else { view = { a: Math.min(ovDrag.t0, t), b: Math.max(ovDrag.t0, t) }; if (view.b - view.a < minSpan) view.b = view.a + minSpan; }
+  sched(true);
+});
+window.addEventListener("mouseup", () => { ovDrag = null; });
+
+// ===================== main interaction =====================
+function tAt(clientX, cw) { const r = cw.getBoundingClientRect(); return view.a + (clientX - r.left) / r.width * (view.b - view.a); }
+function clampView() {
+  if (!D) return; const T0 = D.T[0], T1 = D.T[D.N-1]; let span = Math.max(.25, Math.min(view.b - view.a, T1 - T0));
+  const a = Math.max(T0, Math.min(view.a, T1 - span)); view = { a, b: a + span };
+}
+function zoom(f, anchor) { if (!D) return; const t = anchor ?? (view.a + view.b) / 2; view = { a: t - (t - view.a) * f, b: t + (view.b - t) * f }; clampView(); sched(true); }
+function attach(top, cw) {
+  let drag = null;
+  top.addEventListener("mousemove", e => { cursor = tAt(e.clientX, cw);
+    if (drag) { const dt = (e.clientX - drag.x) / cw.getBoundingClientRect().width * (drag.b - drag.a); if (Math.abs(e.clientX - drag.x) > 3) drag.moved = true;
+      if (drag.moved) { view = { a: drag.a - dt, b: drag.b - dt }; sched(true); return; } }
+    sched(false); });
+  top.addEventListener("mouseleave", () => { cursor = null; sched(false); });
+  top.addEventListener("mousedown", e => { drag = { x: e.clientX, a: view.a, b: view.b, moved: false }; e.preventDefault(); });
+  window.addEventListener("mouseup", e => { if (drag && !drag.moved && e.target === top) { marker = tAt(e.clientX, cw); sched(false); } drag = null; });
+  top.addEventListener("dblclick", () => { view = { a: D.T[0], b: D.T[D.N-1] }; sched(true); });
+  top.addEventListener("wheel", e => {
+    if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoom(Math.pow(1.0018, e.deltaY), tAt(e.clientX, cw)); }
+    else if (e.shiftKey) { e.preventDefault(); const dt = (e.deltaY || e.deltaX) / 600 * (view.b - view.a); view = { a: view.a + dt, b: view.b + dt }; sched(true); }
+  }, { passive: false });
+}
+$("zin").onclick = () => zoom(.5); $("zout").onclick = () => zoom(2);
+$("zreset").onclick = () => { if (D) { view = { a: D.T[0], b: D.T[D.N-1] }; sched(true); } };
+$("bMark").onclick = () => { marker = null; sched(false); };
+$("rh").oninput = e => { rowH = +e.target.value; build(); };
+$("fy").onchange = e => { fixedY = e.target.checked; sched(true); };
+$("ovscale").onchange = e => { shared = e.target.value === "shared"; if (mode === "multi") sched(true); };
+$("bStack").onclick = () => { mode = "stacked"; $("bStack").classList.add("on"); $("bOver").classList.remove("on"); build(); };
+$("bOver").onclick = () => { mode = "multi"; $("bOver").classList.add("on"); $("bStack").classList.remove("on"); build(); };
+window.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" && e.target.type === "text") return; if (!D) return;
+  const d = (view.b - view.a) * .15;
+  if (e.key === "+" || e.key === "=") zoom(.7); else if (e.key === "-") zoom(1.4);
+  else if (e.key === "ArrowLeft") { view = { a: view.a - d, b: view.b - d }; sched(true); }
+  else if (e.key === "ArrowRight") { view = { a: view.a + d, b: view.b + d }; sched(true); }
+  else if (e.key === "Escape") { marker = null; sched(false); }
+});
+
+// ===================== file picking / drag & drop =====================
+$("bOpen").onclick = () => $("file").click();
+$("dbox").onclick = () => $("file").click();
+$("file").onchange = e => { const f = e.target.files[0]; if (f) loadFile(f); e.target.value = ""; };
+["dragenter", "dragover"].forEach(ev => window.addEventListener(ev, e => { e.preventDefault(); $("dbox").classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => window.addEventListener(ev, e => { e.preventDefault(); $("dbox").classList.remove("over"); }));
+window.addEventListener("drop", e => { const f = e.dataTransfer.files[0]; if (f) loadFile(f); });
+window.__loadBuffer = async (buf, name) => loadFile(new File([buf], name || "test.csv"));   // for testing
+</script></body></html>
