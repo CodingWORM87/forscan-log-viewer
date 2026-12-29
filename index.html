@@ -24,8 +24,9 @@ input[type=text]{width:150px}
 #readout{margin-left:auto;font-variant-numeric:tabular-nums}
 #scroll{flex:1;overflow-y:auto;overflow-x:hidden;position:relative;min-height:0}
 .row{display:flex;border-bottom:1px solid var(--grid);background:var(--panel);margin-bottom:2px}
-.lab{width:200px;flex:none;padding:6px 8px;border-right:1px solid var(--grid);overflow:hidden}
+.lab{width:230px;flex:none;padding:6px 8px;border-right:1px solid var(--grid);overflow:hidden}
 .lab .nm{font-weight:600;font-size:12px;white-space:nowrap}
+.lab .ds{font-size:11px;color:#9fb2c6;line-height:1.25;margin-top:1px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .lab .val{font-size:20px;font-variant-numeric:tabular-nums;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lab .dl{font-size:11px;color:var(--mute);font-variant-numeric:tabular-nums}
 .lab .lg{display:flex;justify-content:space-between;gap:6px;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -60,7 +61,7 @@ input[type=text]{width:150px}
     <select id="ovscale" title="Overlay scaling"><option value="own">Overlay: each channel own scale</option><option value="shared">Overlay: one shared scale</option></select>
     <span style="width:4px"></span>
     <button id="zin">Zoom +</button><button id="zout">Zoom −</button><button id="zreset">Reset</button>
-    <label class="chk">Row height <input id="rh" type="range" min="70" max="360" value="150"></label>
+    <label class="chk">Row height <input id="rh" type="range" min="100" max="360" value="150"></label>
     <label class="chk"><input id="fy" type="checkbox"> Fixed Y (whole log)</label>
     <button id="bMark">Clear marker</button>
     <span class="help">Ctrl+wheel / pinch = zoom · Shift+wheel or drag = pan · click = marker (Δ) · double-click = reset</span>
@@ -193,6 +194,39 @@ function initData() {
   buildChips(); build();
 }
 
+// ===================== PID descriptions =====================
+const PID_DESC = {
+  RPM: "Engine speed",
+  APP_D: "Accelerator pedal position (driver pedal input)",
+  LOAD: "Calculated engine load",
+  VSS: "Vehicle speed",
+  GEAR_OSC: "Likely: gear number (1–6) as reported by the TCM",
+  GEAR_RAT: "Measured gear ratio (input speed ÷ output speed)",
+  TCC_RAT: "Torque converter speed ratio (turbine ÷ engine). About 1.0 = locked/coupled, lower = slipping",
+  TC_SLIPACT: "Torque converter slip, actual (engine rpm minus turbine rpm)",
+  LPC: "Line pressure control – commanded line pressure",
+  TQ_ACT: "Actual engine torque (% of reference torque)",
+  TFT: "Transmission fluid temperature",
+  GEAR: "Gear state shown by the TCM (Park / Reverse / Neutral / 1st–6th)",
+  TRAN_RAT: "Transmission ratio – commanded / desired gear ratio",
+  MAP: "Manifold absolute pressure (about 14.7 psi = atmospheric, higher = boost)",
+  BOOST_A: "Likely: turbo boost control, actual (%)",
+  TQ_REF: "Engine reference torque (the torque the % torque values are scaled against)",
+  TQ_DD: "Driver-demanded torque (% of reference torque)",
+  LINEDSD: "Line pressure desired by the TCM",
+  OSS_SRC: "Output shaft speed"
+};
+function pidDesc(name) {
+  const stem = name.replace(/\(.*$/, "").trim();
+  if (PID_DESC[stem]) return PID_DESC[stem];
+  let m;
+  if ((m = /^SS([A-E])_AMP$/.exec(stem))) return `Shift solenoid ${m[1]} current (amps)`;
+  if ((m = /^SSPC([A-E])_F$/.exec(stem))) return `Shift solenoid ${m[1]} pressure-control fault flag (0 = no fault)`;
+  if ((m = /^SSPC([A-E])$/.exec(stem))) return `Shift solenoid ${m[1]} pressure control – commanded pressure`;
+  return "";
+}
+const escH = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
 // ===================== helpers =====================
 const total = () => D.T[D.N-1] - D.T[0];
 function lb(t) { const T = D.T; let lo = 0, hi = D.N - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (T[m] < t) lo = m + 1; else hi = m; } return lo; }
@@ -215,7 +249,7 @@ function buildChips() {
   const box = $("chips"); box.innerHTML = "";
   D.names.forEach((n, i) => {
     const s = document.createElement("span"); s.className = "chip" + (sel.has(i) ? " on" : ""); s.dataset.i = i;
-    s.textContent = n; s.style.borderColor = s.style.color = PAL[i % PAL.length];
+    s.textContent = n; s.title = pidDesc(n) || n; s.style.borderColor = s.style.color = PAL[i % PAL.length];
     s.onclick = () => { sel.has(i) ? sel.delete(i) : sel.add(i); buildChips(); build(); };
     box.appendChild(s);
   });
@@ -241,10 +275,12 @@ function build() {
     const r = { kind, idx, base, top, cw, lab, valEls: [], dlEls: [], stEls: [] };
     if (kind === "one") {
       const i = idx[0];
-      lab.innerHTML = `<div class="nm" style="color:${PAL[i % PAL.length]}">${D.names[i]}</div><div class="val">–</div><div class="dl d1"></div><div class="dl d2"></div>`;
+      const ds = pidDesc(D.names[i]);
+      lab.title = ds || D.names[i];
+      lab.innerHTML = `<div class="nm" style="color:${PAL[i % PAL.length]}">${escH(D.names[i])}</div>` + (ds ? `<div class="ds">${escH(ds)}</div>` : "") + `<div class="val">–</div><div class="dl d1"></div><div class="dl d2"></div>`;
       r.valEls = [lab.querySelector(".val")]; r.dlEls = [lab.querySelector(".d1")]; r.stEls = [lab.querySelector(".d2")];
     } else {
-      lab.innerHTML = idx.map(i => `<div class="lg"><span><i style="background:${PAL[i % PAL.length]}"></i>${D.names[i]}</span><b>–</b></div>`).join("");
+      lab.innerHTML = idx.map(i => `<div class="lg" title="${escH(pidDesc(D.names[i]) || D.names[i])}"><span><i style="background:${PAL[i % PAL.length]}"></i>${escH(D.names[i])}</span><b>–</b></div>`).join("");
       r.valEls = [...lab.querySelectorAll("b")];
     }
     rows.push(r); attach(top, cw);
